@@ -56,10 +56,10 @@ Aplicación para gestionar mesas, carta y reservas de un restaurante. Tiene tres
 | Local sin contenedores | Backend Spring Boot | 8080 | http://localhost:8080 |
 | Docker Compose | MySQL (`restaurante-mysql`) | 3307 (host) → 3306 (contenedor) | Solo pruebas locales, `root`/`root` |
 | Docker Compose | Backend (`restaurante-backend`) | 8080 | http://localhost:8080 |
-| Docker Compose | Frontend (`restaurante-frontend`) | 80 | http://localhost |
+| Docker Compose | Frontend (`restaurante-frontend`) | 80 | http://localhost (nginx reenvía `/api` e `/img` al servicio `backend`) |
 | Kubernetes | `mysql-service` (ClusterIP) | 3306 | Solo interno al clúster |
-| Kubernetes | `backend-service` (ClusterIP) | 8080 | `kubectl port-forward svc/backend-service 8080:8080` → http://localhost:8080 |
-| Kubernetes | `frontend-service` | 80 | `kubectl port-forward svc/frontend-service 4200:80` → http://localhost:4200 |
+| Kubernetes | `backend-service` (ClusterIP) | 8080 | El frontend lo alcanza por dentro del clúster. `port-forward` opcional (Swagger, Thymeleaf, Postman): `kubectl port-forward svc/backend-service 8080:8080` → http://localhost:8080 |
+| Kubernetes | `frontend-service` | 80 | `kubectl port-forward svc/frontend-service 4200:80` → http://localhost:4200 (nginx reenvía `/api` e `/img` a `backend-service:8080`) |
 | CORS (origen por defecto) | Angular | 4200 | Valor por defecto de `app.cors.allowed-origins` |
 | AWS EC2 | SSH | 22 | Abierto a `0.0.0.0/0` (solo demostración académica) |
 | AWS EC2 | Frontend | 80 | http://13.184.109.142 |
@@ -122,17 +122,24 @@ También puedes ejecutar `ReservasApplication.java` desde tu IDE.
 
 ### Frontend Angular
 
-El frontend está en `frontend/`. La URL base de la API está definida en `api.config.ts` como `http://localhost:8080/api`.
+El frontend está en `frontend/`. La URL base de la API está definida en `api.config.ts` como la ruta relativa `/api` (mismo origen). Con `ng serve`, `frontend/proxy.conf.json` reenvía `/api` e `/img` a `http://localhost:8080`; en Docker, Kubernetes y EC2 lo hace nginx (ver [Conexión del frontend con la API](#conexión-del-frontend-con-la-api)).
 
 ```powershell
 cd frontend
-npm install
+npm ci
 npm run build
 ```
 
 Resultado esperado: el build termina sin errores y genera los archivos estáticos en `frontend/dist/frontend/browser`.
 
-El origen `http://localhost:4200` es el que el backend acepta por defecto en CORS.
+Para desarrollar con recarga en caliente (con el backend corriendo en el 8080):
+
+```powershell
+cd frontend
+npm start
+```
+
+Resultado esperado: Angular queda en http://localhost:4200 y los datos se cargan a través del proxy. El origen `http://localhost:4200` sigue permitido por CORS en el backend.
 
 `frontend/vercel.json` contiene la regla de reescritura de todas las rutas hacia `/index.html`, necesaria para servir una SPA Angular en plataformas tipo Vercel. El despliegue online del proyecto es en AWS EC2.
 
@@ -207,6 +214,20 @@ Endpoints principales: `POST /api/auth/login`, `GET /api/auth/me`, `GET /api/pla
 
 Los errores se devuelven como `{estado, mensaje, errores}` (400 validación, 401 credenciales, 409 regla de negocio).
 
+### Postman
+
+La colección se genera desde la especificación OpenAPI, sin escribir JSON a mano. Está exportada en [`docs/postman/reservas.postman_collection.json`](docs/postman/reservas.postman_collection.json).
+
+**Usar la colección exportada:** en Postman, **Import** → **Files** → selecciona el archivo anterior. Con el backend en http://localhost:8080, envía el request `POST /api/auth/login` (cuerpo con `00000000` / `admin123`): su script de post-respuesta guarda el token en la variable de colección `token` y el resto de requests lo envían como `Authorization: Bearer {{token}}`.
+
+**Regenerarla desde cero:**
+
+1. Con el backend en marcha: **Import** → pega `http://localhost:8080/v3/api-docs` → Enter → importar como **Postman Collection**.
+2. Colección → **Variables**: `baseUrl` = `http://localhost:8080` y `token` (vacía).
+3. Colección → **Authorization**: **Auth Type** `Bearer Token`, **Token** `{{token}}`.
+4. En el request de login: **Authorization** → `No Auth`, y en **Scripts** → **Post-response** un script que haga `pm.collectionVariables.set("token", ...)` con el token de la respuesta.
+5. Con `token` vacío: **⋯** de la colección → **Export** → **Collection v2.1** → guardar en `docs/postman/reservas.postman_collection.json`.
+
 ## Reglas de negocio implementadas
 
 - Un cliente solo puede tener **una reserva activa** (PENDIENTE o CONFIRMADA).
@@ -232,8 +253,9 @@ Usan JUnit 5, Mockito, MockMvc y H2 en memoria (`src/test/resources/application.
 ```
 .
 ├── src/                      # Backend (paquete base com.restaurante.reservas)
-├── frontend/                 # Frontend Angular (Dockerfile, nginx.conf, vercel.json)
-├── k8s/                      # Manifiestos de Kubernetes (mysql.yaml, backend.yaml, frontend.yaml)
+├── frontend/                 # Frontend Angular (Dockerfile, nginx.conf, proxy.conf.json, vercel.json)
+├── k8s/                      # Manifiestos de Kubernetes (mysql.yaml con PVC, backend.yaml, frontend.yaml)
+├── docs/postman/             # Colección de Postman exportada (reservas.postman_collection.json)
 ├── scripts/                  # Scripts auxiliares (cargar-imagenes.ps1)
 ├── .github/workflows/        # 6 workflows de GitHub Actions
 ├── Dockerfile                # Imagen del backend
@@ -320,11 +342,11 @@ Notas:
 | Archivo | Descripción |
 | --- | --- |
 | `Dockerfile` (raíz) | Imagen del backend en dos etapas: compila con `maven:3.9-eclipse-temurin-17` (`mvn clean package -DskipTests`) y ejecuta el JAR sobre `eclipse-temurin:17-jre` con un usuario no root (`spring`, uid 1001). Expone el 8080 |
-| `frontend/Dockerfile` | Imagen del frontend en dos etapas: compila Angular con `node:22-alpine` (`npm run build`) y sirve `dist/frontend/browser` con `nginx:alpine`. Expone el 80 |
-| `frontend/nginx.conf` | Sirve la aplicación Angular y redirige las rutas desconocidas a `/index.html` (`try_files`). **No** hay proxy hacia `/api` |
+| `frontend/Dockerfile` | Imagen del frontend en dos etapas: compila Angular con `node:22-alpine` (`npm ci` y `npm run build`) y sirve `dist/frontend/browser` con `nginx:alpine`. Copia `nginx.conf` como plantilla (`/etc/nginx/templates`) y define por defecto `BACKEND_HOST=backend` y `BACKEND_PORT=8080`. Expone el 80 |
+| `frontend/nginx.conf` | Plantilla de nginx: sirve la aplicación Angular, redirige las rutas desconocidas a `/index.html` (`try_files`) y reenvía `/api` e `/img` a `http://${BACKEND_HOST}:${BACKEND_PORT}` (proxy inverso) | 
 | `docker-compose.yml` | Define tres servicios: `mysql` (`mysql:8.0`, volumen `mysql_data`, healthcheck), `backend` (espera a que MySQL esté sano) y `frontend` |
 
-En `docker-compose.yml`, el backend recibe `APP_CORS_ALLOWED_ORIGINS` con `http://localhost,http://localhost:4200`. El Angular llama a la API en `http://localhost:8080/api`.
+En `docker-compose.yml`, el frontend recibe `BACKEND_HOST=backend` y `BACKEND_PORT=8080`; el Angular llama a la ruta relativa `/api` y nginx la reenvía al servicio `backend`. El backend conserva `APP_CORS_ALLOWED_ORIGINS` con `http://localhost,http://localhost:4200`, que ya no es necesario para el tráfico por nginx (mismo origen) pero sigue sirviendo para `ng serve`.
 
 > Las credenciales `root`/`root` de `docker-compose.yml` son solo para entorno local de pruebas. `JWT_SECRET` no se define en el Compose, por lo que se usa el valor por defecto de desarrollo.
 
@@ -373,17 +395,17 @@ Resultado esperado: igual que el anterior, pero también borra el volumen `mysql
 
 ## Kubernetes (Docker Desktop)
 
-Se despliega toda la aplicación (MySQL, backend y frontend) en el clúster de Kubernetes de Docker Desktop: 3 Deployments (3 pods) y 3 Services. Es un clúster tipo kind con un único nodo, `desktop-control-plane`.
+Se despliega toda la aplicación (MySQL, backend y frontend) en el clúster de Kubernetes de Docker Desktop: 3 Deployments (3 pods), 3 Services y 1 PersistentVolumeClaim para MySQL. Es un clúster tipo kind con un único nodo, `desktop-control-plane`.
 
 ### Manifiestos de `k8s/`
 
 | Archivo | Recursos |
 | --- | --- |
-| `k8s/mysql.yaml` | `Deployment` `mysql-deployment` (1 réplica, `mysql:8.0`, base `restaurante_db`) y `Service` `mysql-service` (ClusterIP, 3306) |
+| `k8s/mysql.yaml` | `PersistentVolumeClaim` `mysql-pvc` (1 Gi, `ReadWriteOnce`, storage class por defecto), `Deployment` `mysql-deployment` (1 réplica, estrategia `Recreate`, `mysql:8.0`, base `restaurante_db`, datos en `/var/lib/mysql` sobre el PVC) y `Service` `mysql-service` (ClusterIP, 3306) |
 | `k8s/backend.yaml` | `Deployment` `backend-deployment` (1 réplica, imagen `restaurante-backend:latest`) con un `initContainer` (`busybox:1.36`) que espera a `mysql-service:3306` antes de arrancar, y `Service` `backend-service` (ClusterIP, 8080). Define `APP_CORS_ALLOWED_ORIGINS=http://localhost:4200` |
-| `k8s/frontend.yaml` | `Deployment` `frontend-deployment` (1 réplica, imagen `restaurante-frontend:latest`) y `Service` `frontend-service` (puerto 80) |
+| `k8s/frontend.yaml` | `Deployment` `frontend-deployment` (1 réplica, imagen `restaurante-frontend:latest`, con `BACKEND_HOST=backend-service` y `BACKEND_PORT=8080` para el proxy de nginx) y `Service` `frontend-service` (puerto 80) |
 
-Los manifiestos usan `imagePullPolicy: Never`: Kubernetes no descarga las imágenes de ningún registro, solo usa las que ya existan en el nodo. Los manifiestos no definen un volumen persistente para MySQL (no hay PVC).
+Los manifiestos usan `imagePullPolicy: Never`: Kubernetes no descarga las imágenes de ningún registro, solo usa las que ya existan en el nodo. MySQL guarda sus datos en el PVC `mysql-pvc`, que sobrevive a reinicios del pod.
 
 > Las credenciales `root`/`root` de `k8s/mysql.yaml` y `k8s/backend.yaml` son solo para entorno local de pruebas.
 
@@ -461,7 +483,7 @@ Remove-Item backend.tar, frontend.tar
 kubectl apply -f k8s/
 ```
 
-Resultado esperado: se informa la creación (`created`) de los tres `Deployment` y los tres `Service`.
+Resultado esperado: se informa la creación (`created`) del `PersistentVolumeClaim`, los tres `Deployment` y los tres `Service`.
 
 ```powershell
 kubectl get pods -w
@@ -471,7 +493,7 @@ Resultado esperado: aparecen 3 pods (`mysql-deployment-…`, `backend-deployment
 
 ### 4. Acceder a la aplicación
 
-En Docker Desktop el acceso se hace con `port-forward`. Ejecuta **cada comando en su propia terminal** y déjalos corriendo:
+En Docker Desktop el acceso se hace con `port-forward`. Para usar la aplicación basta el `port-forward` del frontend: nginx reenvía `/api` e `/img` a `backend-service` dentro del clúster. El del backend (8080) es opcional y solo hace falta para Swagger, la web Thymeleaf o Postman. Ejecuta **cada comando en su propia terminal** y déjalos corriendo:
 
 ```powershell
 kubectl port-forward svc/backend-service 8080:8080
@@ -486,10 +508,10 @@ Resultado esperado: cada terminal muestra `Forwarding from 127.0.0.1:<puerto> ->
 | Qué | URL |
 | --- | --- |
 | Frontend Angular | http://localhost:4200 (en `/mesas` se ven las mesas con datos) |
-| Backend con Thymeleaf | http://localhost:8080 |
-| Swagger UI | http://localhost:8080/swagger-ui.html |
+| Backend con Thymeleaf (requiere el `port-forward` opcional del backend) | http://localhost:8080 |
+| Swagger UI (requiere el `port-forward` opcional del backend) | http://localhost:8080/swagger-ui.html |
 
-**Por qué hacen falta los dos `port-forward` y el puerto 4200:** el backend solo acepta el origen definido en `APP_CORS_ALLOWED_ORIGINS` (`k8s/backend.yaml`: `http://localhost:4200`), y el frontend llama a la API en `http://localhost:8080/api`. Por eso el frontend debe abrirse en `http://localhost:4200` y el backend debe estar expuesto en el 8080 al mismo tiempo.
+**Cómo llega el frontend a la API:** el navegador solo habla con `http://localhost:4200` (frontend). Las rutas `/api` e `/img` las reenvía nginx a `backend-service:8080` dentro del clúster (`BACKEND_HOST` en `k8s/frontend.yaml`), así que no hace falta exponer el backend ni depender de CORS.
 
 ### 5. Verificar
 
@@ -509,13 +531,27 @@ Resultado esperado: aparecen `backend-service`, `frontend-service` y `mysql-serv
 kubectl get pvc
 ```
 
-Resultado esperado: sin recursos (`No resources found`), porque los manifiestos no definen ningún PVC.
+Resultado esperado: una fila con el claim `mysql-pvc` en estado `Bound` (la columna `STORAGECLASS` muestra la clase por defecto del clúster; los nombres `pvc-…` varían):
+
+~~~text
+NAME        STATUS   VOLUME        CAPACITY   ACCESS MODES   STORAGECLASS   AGE
+mysql-pvc   Bound    pvc-<id>      1Gi        RWO            <clase>        1m
+~~~
 
 ```powershell
 kubectl exec deploy/backend-deployment -- printenv APP_CORS_ALLOWED_ORIGINS
 ```
 
 Resultado esperado: `http://localhost:4200`.
+
+Para comprobar el proxy del frontend (con el `port-forward` del frontend activo):
+
+```powershell
+kubectl exec deploy/frontend-deployment -- printenv BACKEND_HOST
+curl.exe -i http://localhost:4200/api/platos
+```
+
+Resultado esperado: `backend-service` y una respuesta `HTTP/1.1 401` (viene de Spring Security a través de nginx; sin token es lo correcto).
 
 ### 6. Limpiar
 
@@ -526,7 +562,7 @@ Resultado esperado: `http://localhost:4200`.
 kubectl delete -f k8s/
 ```
 
-Resultado esperado: se informa la eliminación (`deleted`) de los tres `Deployment` y los tres `Service`.
+Resultado esperado: se informa la eliminación (`deleted`) del `PersistentVolumeClaim`, los tres `Deployment` y los tres `Service`. Al borrar el PVC se pierden los datos de MySQL; para conservarlos, elimina solo los Deployments y Services (`kubectl delete deployment,service --all`).
 
 ```powershell
 kubectl get pods
@@ -540,7 +576,7 @@ El frontend está publicado en AWS EC2 y se accede desde varios computadores del
 
 - URL: http://13.184.109.142 (por ejemplo, http://13.184.109.142/mesas)
 
-La IP pública puede cambiar si se detiene y se vuelve a iniciar la instancia.
+La IP pública cambia si se detiene y se vuelve a iniciar la instancia (ver [La IP pública cambia al reiniciar](#la-ip-pública-cambia-al-reiniciar-elastic-ip)).
 
 ### Instancia
 
@@ -598,20 +634,53 @@ Resultado esperado: se construyen las imágenes y `restaurante-mysql`, `restaura
 
 ### Conexión del frontend con la API
 
-El despliegue usa los archivos del repositorio tal como están: `api.config.ts` define `http://localhost:8080/api`, `nginx.conf` solo sirve Angular (sin proxy hacia `/api`) y el CORS de `docker-compose.yml` permite `http://localhost` y `http://localhost:4200`. El frontend publicado se verificó accesible desde varios computadores del equipo en http://13.184.109.142.
+El frontend llama a rutas relativas del mismo origen (`/api` e `/img`, definidas en `api.config.ts` y `recursos.ts`). `nginx.conf` las reenvía al servicio `backend:8080` de Docker Compose (variables `BACKEND_HOST` y `BACKEND_PORT` en `docker-compose.yml`). Por eso el frontend publicado funciona desde cualquier computador sin depender de `localhost` ni de CORS: la API y las imágenes se piden al mismo host que sirvió la página. El puerto 8080 del Security Group ya no lo necesita el frontend; solo hace falta para Swagger o Postman y puede cerrarse si no se usan.
+
+### Redesplegar en la instancia existente
+
+Después de subir los cambios a la rama que usa la instancia, conéctate por SSH y ejecuta:
+
+```powershell
+ssh -i "restaurante-key.pem" ubuntu@<IP-PUBLICA-EC2>
+```
+
+```bash
+cd <carpeta-del-repositorio>
+git pull
+docker compose up -d --build
+docker compose ps
+```
+
+Resultado esperado: `git pull` trae los cambios; Compose reconstruye y recrea el frontend (y el backend si cambió) sin borrar el volumen de MySQL; `docker compose ps` muestra `restaurante-mysql` (`healthy`), `restaurante-backend` y `restaurante-frontend` en `Up`.
+
+### Comprobar desde otro dispositivo
+
+1. Desde un celular con datos móviles o desde otro computador, abre `http://<IP-PUBLICA-EC2>`: debe mostrarse la carta/mesas con datos y las imágenes de los platos.
+2. Opcional, desde cualquier PowerShell: `curl.exe -i http://<IP-PUBLICA-EC2>/api/platos` debe responder `HTTP/1.1 401` (la API responde a través de nginx; sin token es lo esperado).
+
+### La IP pública cambia al reiniciar (Elastic IP)
+
+Si se detiene y se vuelve a iniciar la instancia, AWS asigna otra IP pública y la URL anterior deja de funcionar. Para fijarla, asocia una Elastic IP:
+
+1. Consola de AWS → **EC2** → **Network & Security** → **Elastic IPs** → **Allocate Elastic IP address** → **Allocate**.
+2. Selecciona la IP → **Actions** → **Associate Elastic IP address** → elige la instancia `restaurante-fullstack-ec2` → **Associate**.
+3. Usa esa IP en la URL y actualiza las menciones de la IP en este README (la IP anterior deja de ser la de la instancia).
+
+AWS cobra por las IPv4 públicas, también las Elastic IP (asociadas o no). Libérala (**Release Elastic IP addresses**) cuando termine la demostración.
 
 ## Solución de problemas
 
 | Síntoma | Causa | Solución |
 | --- | --- | --- |
 | Pods en `ErrImageNeverPull` | Las imágenes no están importadas en el nodo (`imagePullPolicy: Never`) | Repetir el [paso 2](#2-importar-las-imágenes-al-nodo) (o ejecutar `scripts/cargar-imagenes.ps1`) y luego: `kubectl rollout restart deployment/backend-deployment deployment/frontend-deployment` |
-| El frontend carga pero no muestra datos; error CORS en la consola del navegador | El backend solo acepta el origen de `APP_CORS_ALLOWED_ORIGINS` (`http://localhost:4200` en Kubernetes) | Abrir el frontend en http://localhost:4200 y mantener el `port-forward` del backend en el 8080 |
+| El frontend carga pero no muestra datos (peticiones a `/api` con 502 o 504 en la consola) | nginx no alcanza el backend: `BACKEND_HOST` incorrecto o backend aún arrancando | Revisar `docker compose ps` / `kubectl get pods`, comprobar `BACKEND_HOST` (`backend` en Compose, `backend-service` en Kubernetes) y recrear el frontend |
+| Con `ng serve` no hay datos | El backend no está en el 8080 o `ng serve` se inició antes de crear `proxy.conf.json` | Levantar el backend y reiniciar `npm start` |
 | `port-forward` falla al iniciar | El puerto local está ocupado (por ejemplo, el 8080 por Docker Compose) | Apagar lo que use el puerto (`docker compose down`) o cerrar el proceso que lo ocupa, y relanzar el `port-forward` |
 | El `port-forward` se corta | El pod fue reemplazado (por ejemplo, tras `rollout restart`) | Volver a ejecutar el `port-forward` |
 | El backend tarda en quedar `Running` | El `initContainer` espera a que MySQL acepte conexiones en `mysql-service:3306` | Esperar; verificar con `kubectl get pods -w` |
 | `docker compose up` falla porque el puerto 8080 está ocupado | Otro proceso (por ejemplo, el backend local o un `port-forward` de Kubernetes) usa el 8080 | Detener ese proceso y repetir |
-| En EC2 la IP pública cambió | Se detuvo y se inició la instancia | Copiar la nueva IP pública desde el panel de EC2 y usarla en la URL |
+| En EC2 la IP pública cambió | Se detuvo y se inició la instancia | Copiar la nueva IP pública desde el panel de EC2 y usarla en la URL, o asociar una Elastic IP para que no cambie (ver [Elastic IP](#la-ip-pública-cambia-al-reiniciar-elastic-ip)) |
 
 ## Limitaciones
 
-Sin pasarela de pagos, sin notificaciones en tiempo real y sin pruebas de alta concurrencia. La reserva no incluye fecha ni hora elegidas por el cliente: la mesa pasa de LIBRE a RESERVADA hasta que se cancele. En Kubernetes, MySQL no usa volumen persistente, por lo que sus datos no se conservan al eliminar los recursos. El despliegue en AWS EC2 es una demostración académica. 
+Sin pasarela de pagos, sin notificaciones en tiempo real y sin pruebas de alta concurrencia. La reserva no incluye fecha ni hora elegidas por el cliente: la mesa pasa de LIBRE a RESERVADA hasta que se cancele. EEn Kubernetes, MySQL usa un PersistentVolumeClaim (`mysql-pvc`, 1 Gi, storage class por defecto de Docker Desktop): los datos sobreviven a reinicios del pod, pero se pierden si se elimina el PVC (por ejemplo con `kubectl delete -f k8s/`) o se restablece el clúster de Docker Desktop. El despliegue en AWS EC2 es una demostración académica. 

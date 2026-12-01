@@ -1,5 +1,8 @@
-/** Única fuente de la URL base de la API REST (Spring Boot). Todo servicio e interceptor parte de aquí. */
-export const API_URL = 'http://localhost:8080/api';
+/**
+ * Única fuente de la URL base de la API REST (Spring Boot). Todo servicio e interceptor parte de aquí.
+ * Es relativa (mismo origen): nginx (Docker/K8s/EC2) y proxy.conf.json (ng serve) reenvían /api al backend.
+ */
+export const API_URL = '/api';
 
 /** Rutas que NO llevan token y cuyos 401/403 no cierran la sesión (el 401 del login es "clave incorrecta"). */
 const RUTAS_SIN_TOKEN: readonly string[] = [
