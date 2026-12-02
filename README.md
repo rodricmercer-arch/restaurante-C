@@ -684,3 +684,4 @@ AWS cobra por las IPv4 públicas, también las Elastic IP (asociadas o no). Lib�
 ## Limitaciones
 
 Sin pasarela de pagos, sin notificaciones en tiempo real y sin pruebas de alta concurrencia. La reserva no incluye fecha ni hora elegidas por el cliente: la mesa pasa de LIBRE a RESERVADA hasta que se cancele. EEn Kubernetes, MySQL usa un PersistentVolumeClaim (`mysql-pvc`, 1 Gi, storage class por defecto de Docker Desktop): los datos sobreviven a reinicios del pod, pero se pierden si se elimina el PVC (por ejemplo con `kubectl delete -f k8s/`) o se restablece el clúster de Docker Desktop. El despliegue en AWS EC2 es una demostración académica. 
+
